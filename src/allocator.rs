@@ -18,7 +18,12 @@ use core::ptr::null_mut;
 pub fn round_up_to_nearest_pow2(v: usize) -> Result<usize> {
     1usize
       .checked_shl(usize::BITS - v.wrapping_sub(1).leading_zeros())
-      .ok_or("Out of range")
+      .ok_or("Out of range") // ok_or("Out of range")はOption<T> → Result<T>に変換します。
+      /*
+       * vを表現するのに必要なビット数を計算していると思うけど、なんで最初に v - 1 をしたの？？ usize::BITS - v.leading_zeros()だけでいいんじゃないの？？
+       * その理解は正しいです。ただこの関数の目的の部分が違います。
+       * この関数はv以上の最小の2の累乗を求めるものです。
+       */
 }
 
 #[test_case]
@@ -50,7 +55,7 @@ struct Header {
      * &Headerだとポインタへの所有権がこの構造体にないので、所有権を保持するためにBoxを採用している。
      * Option<T>にしているのはnext_headerが末尾の場合にNoneで表現するため。
      */
-    size: usize,
+    size: usize, // Header が管理しているメモリ領域。勘違いしがちだが、この Header はその領域に入っているわけではない。
     is_allocated: bool,
     _reserved: usize,
 }
@@ -59,12 +64,28 @@ const HEADER_SIZE: usize = size_of::<Header>();
 const _: () = assert!(HEADER_SIZE == 32);
 // Size of Header should be power of 2
 const _: () = assert!(HEADER_SIZE.count_ones() == 1);
+/*
+ * 32を二進法で表現したときに1の数が一つということを確認しているんだけど、これいらなくない？？
+ * 確かにいらないです。32であることを確かめればそれで終わりです。
+ * ただ今後 Header の size が32でなくなった時でも二進法で表現したときに1が一つであることを保証したいからつけている。
+ */
 pub const LAYOUT_PAGE_4K: Layout = unsafe { Layout::from_size_align_unchecked(4095, 4096) };
 impl Header {
     fn can_provide(&self, size: usize, align: usize) -> bool {
         // This check is rough - actual size needed may be smaller.
         // HEADER_SIZE * 2 => one for allocated region, another for padding.
         self.size >= size + HEADER_SIZE * 2 + align
+        /*
+         * なぜ self.size >= size ではダメなのか
+         * 良い疑問です。
+         * まず、self.sizeは要求された size 以上であることに加えて、要求された size を管理するための Header の分も必要。
+         * 第一段階 self.size >= size + HEADER_SIZE
+         * 次に、要求されたアライメントを満たす開始アドレスに調整するために align を足して
+         * 第二段階 self.size >= size + HEADER_SIZE + align
+         * （詳しくは本に挟んだ紙を参照）
+         * そして、アライメント調整で余った余白を管理するための Header を最後にたすと
+         * 第三段階 self.size >= size + HEADER_SIZE * 2 + align
+         */
     }
     fn is_allocated(&self) -> bool {
         self.is_allocated
@@ -89,9 +110,18 @@ impl Header {
     //
     // Note: std::alloc::Layout doc says:
     // > ALL layouts have an associated size and a power-of-two alignment.
+    /*
+     * 返り値の値の型がメモリ上の1バイトを指すポインタだね。
+     * 入れるデータのサイズが1バイトというわけではなく、先頭の1バイト目を指す先頭のポインタを返す。
+     */
     fn provide(&mut self, size: usize, align: usize) -> Option<*mut u8> {
         let size = max(round_up_to_nearest_pow2(size).ok()?, HEADER_SIZE);
         let align = max(align, HEADER_SIZE);
+        /*
+         * size と align って何が違うんだ？？
+         * size は「領域の大きさ」
+         * align は「開始位置のルール」
+         */
         if self.is_allocated() || !self.can_provide(size, align) {
             None
         } else {
@@ -151,6 +181,10 @@ impl fmt::Debug for Header {
 
 pub struct FirstFitAllocator {
     first_header: RefCell<Option<Box<Header>>>,
+    /*
+     * RefCellってなんなの？？
+     * 
+     */
 }
 
 #[global_allocator]
@@ -176,8 +210,22 @@ impl FirstFitAllocator {
     pub fn alloc_with_options(&self, layout: Layout) -> *mut u8 {
         let mut header = self.first_header.borrow_mut();
         let mut header = header.deref_mut();
+        /*
+         * 下の処理を見るにここでheaderはOption<Header>なんだろうけど、上記の処理は何かな？？
+         * deref_mut()の時点でOption<Header>になって、borrow_mut()の時点では&Option<Header>だったってこと？？
+         * そもそも first_header: RefCell::new(None) がわからない
+         * 
+         * まず最後のheaderがOption<Header>ではなく、&mut Option<Box<Header>>です。下のe.provideで、eはHeaderだと思ったんだと思いますが、
+         * eはBox<Header>です。e.provideでも自動的にデリファレンスしてくれます。
+         * またmatchは参照を受け取った場合、パターンがわで自動的に参照を考慮してマッチしてくれます。
+         *
+         * first_headerは最初 RefCell<Option<Box<Header>>> で.borrow_mut()することで RefMut<Option<Box<Header>>>
+         * そのあとに deref_mut() をすることで &mut Option<Box<Header>>になる。
+         * 
+         */
         loop {
             match header {
+                // この時点で e は Box<Header> の参照。
                 Some(e) => match e.provide(layout.size(), layout.align()) {
                     Some(p) => break p,
                     None => {
@@ -186,6 +234,12 @@ impl FirstFitAllocator {
                     }
                 },
                 None => {
+                    /*
+                     * 以下はu8の値をしめすnullポインタを返している。
+                     * nullポインタは実際は0x0000 でどこも示していないアドレスが中身。
+                     * なので以下のように書くこともできる。
+                     * break 0x0000 as *mut u8;
+                     */
                     break null_mut::<u8>();
                 }
             }
