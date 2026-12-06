@@ -92,7 +92,19 @@ impl Header {
     }
     fn end_addr(&self) -> usize {
         self as *const Header as usize + self.size
+        /*
+         * 終了アドレス = 開始アドレス + サイズ
+         * self はすでに参照(&Header)なんだから self as usize + self.sizeじゃないの？？
+         * 鋭い疑問。
+         * 確かに self は &Header だからアドレスである。しかしここでは usize にアドレスをキャストする必要がある。
+         * しかし、Rust の参照(&)はそのままではキャストできない決まりになっている。
+         * なので一段階目として生ポインタにキャストをはさむことで usize にキャストできる。
+         */
     }
+    /*
+     * 引数で渡されたアドレスを生ポインタにキャストして、
+     * メモリに直接 Header の初期データを書き込んで、生ポインタ → Box化をしている
+     */
     unsafe fn new_from_addr(addr: usize) -> Box<Header> {
         let header = addr as *mut Header;
         header.write(Header {
@@ -138,6 +150,11 @@ impl Header {
             // Make a Header for the allocated object
             let mut size_used = 0;
             let allocated_addr = (self.end_addr() - size) & !(align - 1);
+            /*
+             * 2の冪乗の2進法表記には便利な性質がある。
+             * -1すると2の冪乗を表していたビットより下のビット全てが1になる。
+             * この性質を利用し、さらに反転させることでアライメントに必要なマスクができる。
+             */
             let mut header_for_allocated =
                 unsafe { Self::new_from_addr(allocated_addr - HEADER_SIZE) };
             header_for_allocated.is_allocated = true;
